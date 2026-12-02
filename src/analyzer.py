@@ -17,6 +17,7 @@ TOP_N = 30
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "docs", "data")
+STOCK_NAMES_PATH = os.path.join(BASE_DIR, "src", "stock_names.json")
 os.makedirs(DATA_DIR, exist_ok=True)
 
 
@@ -60,7 +61,54 @@ def atr(df, p=14):
     return tr.ewm(alpha=1 / p, adjust=False, min_periods=p).mean()
 
 
-def get_top(exchange, market, n):
+def load_or_build_kr_name_map() -> dict:
+    name_map = {}
+    if os.path.exists(STOCK_NAMES_PATH):
+        try:
+            with open(STOCK_NAMES_PATH, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+                if isinstance(raw, dict):
+                    name_map = {
+                        str(k).strip().zfill(6): str(v).strip()
+                        for k, v in raw.items()
+                        if str(k).strip() and str(v).strip()
+                    }
+        except Exception as e:
+            print(f"[stock_names.json 로드 오류] {e}")
+            name_map = {}
+
+    if not name_map:
+        fetched = {}
+        try:
+            import FinanceDataReader as fdr
+            df_krx = fdr.StockListing("KRX")
+            code_col = "Code" if "Code" in df_krx.columns else "Symbol"
+            if code_col in df_krx.columns and "Name" in df_krx.columns:
+                for code, name in zip(df_krx[code_col], df_krx["Name"]):
+                    code_6 = str(code).strip().zfill(6)
+                    name_str = str(name).strip()
+                    if code_6 and name_str and name_str.lower() != "nan":
+                        fetched[code_6] = name_str
+        except Exception as e:
+            print(f"[KRX 상장목록 조회 오류] {e}")
+            fetched = {}
+
+        if fetched:
+            name_map.update(fetched)
+            os.makedirs(os.path.dirname(STOCK_NAMES_PATH), exist_ok=True)
+            with open(STOCK_NAMES_PATH, "w", encoding="utf-8") as f:
+                json.dump(name_map, f, ensure_ascii=False, indent=2)
+            print(f"[stock_names.json 생성 완료] {len(name_map)}개 종목 저장")
+
+    return name_map
+
+
+def resolve_kr_name(yf_ticker: str, fallback_name: str, name_map: dict) -> str:
+    code_6 = str(yf_ticker).strip().split(".")[0].zfill(6)
+    return name_map.get(code_6) or fallback_name or yf_ticker
+
+
+def get_top(exchange, market, n, name_map):
     q = EquityQuery(
         "and",
         [
@@ -85,10 +133,11 @@ def get_top(exchange, market, n):
         sym = x.get("symbol")
         if not sym or not (sym.endswith(".KS") or sym.endswith(".KQ")):
             continue
+        fallback = x.get("shortName") or x.get("longName") or sym
         rows.append(
             {
                 "ticker": sym,
-                "name": x.get("shortName") or x.get("longName") or sym,
+                "name": resolve_kr_name(sym, fallback, name_map),
                 "market": "KOSPI" if sym.endswith(".KS") else "KOSDAQ",
                 "market_cap": safe_float(
                     x.get("intradayMarketCap", x.get("marketCap", np.nan))
@@ -152,8 +201,9 @@ def extract_stock_df(raw, ticker):
 
 
 def main():
-    kospi = get_top("KSC", "KOSPI", KOSPI_COUNT)
-    kosdaq = get_top("KOE", "KOSDAQ", KOSDAQ_COUNT)
+    name_map = load_or_build_kr_name_map()
+    kospi = get_top("KSC", "KOSPI", KOSPI_COUNT, name_map)
+    kosdaq = get_top("KOE", "KOSDAQ", KOSDAQ_COUNT, name_map)
     universe = (
         pd.concat([kospi, kosdaq], ignore_index=True)
         .drop_duplicates("ticker")
