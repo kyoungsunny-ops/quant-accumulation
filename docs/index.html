@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>수급·매집 선행 스크리너</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --border: #334155;
+      --accent: #38bdf8;
+      --pos: #34d399;
+      --neg: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    .wrap { max-width: 1200px; margin: 0 auto; }
+    h1 { margin: 0 0 6px; font-size: 24px; }
+    .meta { color: var(--muted); font-size: 14px; margin-bottom: 18px; }
+    .controls {
+      display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px;
+    }
+    input, select {
+      background: var(--card); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 12px; font-size: 14px;
+    }
+    .table-box {
+      overflow-x: auto; background: var(--card);
+      border: 1px solid var(--border); border-radius: 12px;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td {
+      padding: 10px 12px; border-bottom: 1px solid var(--border);
+      text-align: right; white-space: nowrap;
+    }
+    th:nth-child(1), td:nth-child(1),
+    th:nth-child(2), td:nth-child(2),
+    th:nth-child(3), td:nth-child(3) { text-align: left; }
+    th { background: #162032; color: var(--muted); cursor: pointer; user-select: none; }
+    tr:hover { background: rgba(56, 189, 248, 0.08); }
+    .score { font-weight: 700; color: var(--accent); }
+    .pos { color: var(--pos); }
+    .neg { color: var(--neg); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>매집·수급 선행 후보 TOP 30</h1>
+    <div class="meta" id="meta">데이터 불러오는 중...</div>
+
+    <div class="controls">
+      <input id="searchInput" type="text" placeholder="종목명 또는 티커 검색..." />
+      <select id="marketFilter">
+        <option value="ALL">전체 시장</option>
+        <option value="KOSPI">KOSPI</option>
+        <option value="KOSDAQ">KOSDAQ</option>
+      </select>
+    </div>
+
+    <div class="table-box">
+      <table>
+        <thead>
+          <tr>
+            <th data-key="rank">순위</th>
+            <th data-key="market">시장</th>
+            <th data-key="name">종목 (티커)</th>
+            <th data-key="acc_score">매집점수</th>
+            <th data-key="price">현재가</th>
+            <th data-key="ret5">5일 수익률</th>
+            <th data-key="ret20">20일 수익률</th>
+            <th data-key="tv_ratio">거래대금비(5/20)</th>
+            <th data-key="atr_contraction">ATR 수축비</th>
+            <th data-key="ma20_gap">20일선 이격</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    let rows = [];
+    let sortKey = "rank";
+    let sortAsc = true;
+
+    function fmtPct(v) {
+      if (v === null || v === undefined || Number.isNaN(v)) return "-";
+      const cls = v > 0 ? "pos" : v < 0 ? "neg" : "";
+      return `<span class="${cls}">${v > 0 ? "+" : ""}${Number(v).toFixed(2)}%</span>`;
+    }
+
+    function render() {
+      const q = document.getElementById("searchInput").value.trim().toLowerCase();
+      const mkt = document.getElementById("marketFilter").value;
+
+      const filtered = rows
+        .filter(r => mkt === "ALL" || r.market === mkt)
+        .filter(r =>
+          !q ||
+          String(r.name).toLowerCase().includes(q) ||
+          String(r.ticker).toLowerCase().includes(q)
+        )
+        .sort((a, b) => {
+          const av = a[sortKey] ?? -Infinity;
+          const bv = b[sortKey] ?? -Infinity;
+          if (typeof av === "string") {
+            return sortAsc ? av.localeCompare(bv) : bv.localeCompare(av);
+          }
+          return sortAsc ? av - bv : bv - av;
+        });
+
+      const tbody = document.getElementById("tbody");
+      tbody.innerHTML = filtered.map(r => `
+        <tr>
+          <td>${r.rank}</td>
+          <td>${r.market}</td>
+          <td><strong>${r.name}</strong> <span style="color:#94a3b8;font-size:12px;">(${r.ticker})</span></td>
+          <td class="score">${Number(r.acc_score).toFixed(1)}</td>
+          <td>${Number(r.price).toLocaleString("ko-KR", { maximumFractionDigits: 0 })}</td>
+          <td>${fmtPct(r.ret5)}</td>
+          <td>${fmtPct(r.ret20)}</td>
+          <td>${Number(r.tv_ratio).toFixed(2)}x</td>
+          <td>${Number(r.atr_contraction).toFixed(2)}</td>
+          <td>${fmtPct(r.ma20_gap)}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function init() {
+      const res = await fetch("../data/latest.json?t=" + Date.now());
+      const data = await res.json();
+      rows = data.items || [];
+      document.getElementById("meta").textContent =
+        `기준일: ${data.analysis_date} | 업데이트: ${data.updated_at} | 분석대상: ${data.universe_count}개 → 필터통과: ${data.candidate_count}개`;
+      render();
+    }
+
+    document.getElementById("searchInput").addEventListener("input", render);
+    document.getElementById("marketFilter").addEventListener("change", render);
+    document.querySelectorAll("th[data-key]").forEach(th => {
+      th.addEventListener("click", () => {
+        const key = th.dataset.key;
+        if (sortKey === key) sortAsc = !sortAsc;
+        else { sortKey = key; sortAsc = key === "rank"; }
+        render();
+      });
+    });
+
+    init().catch(() => {
+      document.getElementById("meta").textContent = "아직 data/latest.json 데이터가 생성되지 않았습니다. Actions를 먼저 실행해 주세요.";
+    });
+  </script>
+</body>
+</html>
