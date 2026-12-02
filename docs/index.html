@@ -73,7 +73,7 @@
           <tr>
             <th data-key="rank">순위</th>
             <th data-key="market">시장</th>
-            <th data-key="name">종목 (티커)</th>
+            <th data-key="name">종목명 (종목코드)</th>
             <th data-key="acc_score">매집점수</th>
             <th data-key="price">현재가</th>
             <th data-key="ret5">5일 수익률</th>
@@ -99,6 +99,16 @@
       return `<span class="${cls}">${v > 0 ? "+" : ""}${Number(v).toFixed(2)}%</span>`;
     }
 
+    function formatStockLabel(r) {
+      const name = String(r.name || "").trim();
+      const ticker = String(r.ticker || "").trim();
+      const code = ticker.split(".")[0];
+      if (!name || name === ticker || name === code) {
+        return `<strong>${ticker}</strong>`;
+      }
+      return `<strong>${name}</strong> <span style="color:#94a3b8;font-size:12px;">(${code})</span>`;
+    }
+
     function render() {
       const q = document.getElementById("searchInput").value.trim().toLowerCase();
       const mkt = document.getElementById("marketFilter").value;
@@ -107,14 +117,14 @@
         .filter(r => mkt === "ALL" || r.market === mkt)
         .filter(r =>
           !q ||
-          String(r.name).toLowerCase().includes(q) ||
-          String(r.ticker).toLowerCase().includes(q)
+          String(r.name || "").toLowerCase().includes(q) ||
+          String(r.ticker || "").toLowerCase().includes(q)
         )
         .sort((a, b) => {
           const av = a[sortKey] ?? -Infinity;
           const bv = b[sortKey] ?? -Infinity;
           if (typeof av === "string") {
-            return sortAsc ? av.localeCompare(bv) : bv.localeCompare(av);
+            return sortAsc ? av.localeCompare(bv, "ko") : bv.localeCompare(av, "ko");
           }
           return sortAsc ? av - bv : bv - av;
         });
@@ -124,7 +134,7 @@
         <tr>
           <td>${r.rank}</td>
           <td>${r.market}</td>
-          <td><strong>${r.name}</strong> <span style="color:#94a3b8;font-size:12px;">(${r.ticker})</span></td>
+          <td>${formatStockLabel(r)}</td>
           <td class="score">${Number(r.acc_score).toFixed(1)}</td>
           <td>${Number(r.price).toLocaleString("ko-KR", { maximumFractionDigits: 0 })}</td>
           <td>${fmtPct(r.ret5)}</td>
@@ -157,7 +167,7 @@
     });
 
     init().catch(() => {
-      document.getElementById("meta").textContent = "아직 data/latest.json 데이터가 생성되지 않았습니다. Actions를 먼저 실행해 주세요.";
+      document.getElementById("meta").textContent = "아직 docs/data/latest.json 데이터가 생성되지 않았습니다. Actions를 먼저 실행해 주세요.";
     });
   </script>
 </body>
