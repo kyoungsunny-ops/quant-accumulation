@@ -2,6 +2,7 @@ import os
 import json
 import time
 import warnings
+import requests
 import numpy as np
 import pandas as pd
 import yfinance as yf
@@ -61,46 +62,90 @@ def atr(df, p=14):
     return tr.ewm(alpha=1 / p, adjust=False, min_periods=p).mean()
 
 
-def load_or_build_kr_name_map() -> dict:
-    name_map = {}
-    if os.path.exists(STOCK_NAMES_PATH):
+def load_names_cache() -> dict:
+    if not os.path.exists(STOCK_NAMES_PATH):
+        return {}
+    try:
+        with open(STOCK_NAMES_PATH, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            str(k).strip().zfill(6): str(v).strip()
+            for k, v in raw.items()
+            if str(k).strip() and str(v).strip() and str(v).strip().lower() != "nan"
+        }
+    except Exception as e:
+        print(f"[한글명] 캐시 로드 실패: {e}")
+        return {}
+
+
+def save_names_cache(cache: dict) -> None:
+    if not cache:
+        return
+    os.makedirs(os.path.dirname(STOCK_NAMES_PATH), exist_ok=True)
+    with open(STOCK_NAMES_PATH, "w", encoding="utf-8") as f:
+        json.dump(cache, f, ensure_ascii=False, indent=2)
+
+
+def fetch_korean_names(yf_tickers: list, cache: dict) -> dict:
+    codes = []
+    for t in yf_tickers:
+        code_6 = str(t).strip().split(".")[0].zfill(6)
+        if code_6 and code_6 not in codes:
+            codes.append(code_6)
+
+    missing = [c for c in codes if c not in cache]
+    if not missing:
+        return cache
+
+    updated = False
+
+    # 1) FinanceDataReader KRX 상장 종목 목록
+    try:
+        import FinanceDataReader as fdr
+
+        lst = fdr.StockListing("KRX")
+        code_col = "Code" if "Code" in lst.columns else "Symbol"
+        if code_col in lst.columns and "Name" in lst.columns:
+            name_lookup = {
+                str(c).strip().zfill(6): str(n).strip()
+                for c, n in zip(lst[code_col], lst["Name"])
+                if str(c).strip() and str(n).strip() and str(n).strip().lower() != "nan"
+            }
+            for c in list(missing):
+                if name_lookup.get(c):
+                    cache[c] = name_lookup[c]
+                    updated = True
+    except Exception as e:
+        print(f"[한글명] FinanceDataReader 실패: {e}")
+
+    # 2) 네이버 모바일 API (남은 종목만)
+    remaining = [c for c in missing if c not in cache]
+    for c in remaining:
         try:
-            with open(STOCK_NAMES_PATH, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-                if isinstance(raw, dict):
-                    name_map = {
-                        str(k).strip().zfill(6): str(v).strip()
-                        for k, v in raw.items()
-                        if str(k).strip() and str(v).strip()
-                    }
+            r = requests.get(
+                f"https://m.stock.naver.com/api/stock/{c}/basic",
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=10,
+            )
+            nm = r.json().get("stockName") if r.status_code == 200 else None
+            if nm and str(nm).strip():
+                cache[c] = str(nm).strip()
+                updated = True
         except Exception as e:
-            print(f"[stock_names.json 로드 오류] {e}")
-            name_map = {}
+            print(f"[한글명] 네이버 조회 실패 {c}: {e}")
+        time.sleep(0.25)
 
-    if not name_map:
-        fetched = {}
-        try:
-            import FinanceDataReader as fdr
-            df_krx = fdr.StockListing("KRX")
-            code_col = "Code" if "Code" in df_krx.columns else "Symbol"
-            if code_col in df_krx.columns and "Name" in df_krx.columns:
-                for code, name in zip(df_krx[code_col], df_krx["Name"]):
-                    code_6 = str(code).strip().zfill(6)
-                    name_str = str(name).strip()
-                    if code_6 and name_str and name_str.lower() != "nan":
-                        fetched[code_6] = name_str
-        except Exception as e:
-            print(f"[KRX 상장목록 조회 오류] {e}")
-            fetched = {}
+    if updated:
+        save_names_cache(cache)
 
-        if fetched:
-            name_map.update(fetched)
-            os.makedirs(os.path.dirname(STOCK_NAMES_PATH), exist_ok=True)
-            with open(STOCK_NAMES_PATH, "w", encoding="utf-8") as f:
-                json.dump(name_map, f, ensure_ascii=False, indent=2)
-            print(f"[stock_names.json 생성 완료] {len(name_map)}개 종목 저장")
-
-    return name_map
+    left = [c for c in missing if c not in cache]
+    print(
+        f"[한글명] 신규 {len(missing)}개 중 {len(missing) - len(left)}개 성공"
+        + (f", 실패(영문명/티커 유지): {left}" if left else "")
+    )
+    return cache
 
 
 def resolve_kr_name(yf_ticker: str, fallback_name: str, name_map: dict) -> str:
@@ -108,7 +153,7 @@ def resolve_kr_name(yf_ticker: str, fallback_name: str, name_map: dict) -> str:
     return name_map.get(code_6) or fallback_name or yf_ticker
 
 
-def get_top(exchange, market, n, name_map):
+def get_top(exchange, market, n):
     q = EquityQuery(
         "and",
         [
@@ -133,11 +178,10 @@ def get_top(exchange, market, n, name_map):
         sym = x.get("symbol")
         if not sym or not (sym.endswith(".KS") or sym.endswith(".KQ")):
             continue
-        fallback = x.get("shortName") or x.get("longName") or sym
         rows.append(
             {
                 "ticker": sym,
-                "name": resolve_kr_name(sym, fallback, name_map),
+                "raw_name": x.get("shortName") or x.get("longName") or sym,
                 "market": "KOSPI" if sym.endswith(".KS") else "KOSDAQ",
                 "market_cap": safe_float(
                     x.get("intradayMarketCap", x.get("marketCap", np.nan))
@@ -201,9 +245,8 @@ def extract_stock_df(raw, ticker):
 
 
 def main():
-    name_map = load_or_build_kr_name_map()
-    kospi = get_top("KSC", "KOSPI", KOSPI_COUNT, name_map)
-    kosdaq = get_top("KOE", "KOSDAQ", KOSDAQ_COUNT, name_map)
+    kospi = get_top("KSC", "KOSPI", KOSPI_COUNT)
+    kosdaq = get_top("KOE", "KOSDAQ", KOSDAQ_COUNT)
     universe = (
         pd.concat([kospi, kosdaq], ignore_index=True)
         .drop_duplicates("ticker")
@@ -212,6 +255,13 @@ def main():
 
     if len(universe) < 50:
         raise RuntimeError(f"유니버스 종목 수 부족: {len(universe)}")
+
+    name_cache = load_names_cache()
+    name_cache = fetch_korean_names(universe["ticker"].tolist(), name_cache)
+    universe["name"] = [
+        resolve_kr_name(t, fn, name_cache)
+        for t, fn in zip(universe["ticker"], universe["raw_name"])
+    ]
 
     end_dt = pd.Timestamp.today().normalize() + pd.Timedelta(days=1)
     start_dt = end_dt - pd.Timedelta(days=LOOKBACK_DAYS)
