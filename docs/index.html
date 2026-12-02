@@ -137,7 +137,7 @@
     }
 
     async function init() {
-      const res = await fetch("../data/latest.json?t=" + Date.now());
+      const res = await fetch("./data/latest.json?t=" + Date.now());
       const data = await res.json();
       rows = data.items || [];
       document.getElementById("meta").textContent =
